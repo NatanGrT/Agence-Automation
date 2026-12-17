@@ -325,9 +325,19 @@ function Invoke-AgenceAudit {
 
         # 2. Ping & Ports (WinRM 5985 / RDP 3389)
         $pingOk = Test-Connection -ComputerName $ip -Count 1 -Quiet
-        $winrmOk = (Test-NetConnection -ComputerName $ip -Port 5985 -WarningAction SilentlyContinue).TcpTestSucceeded
-        $rdpOk = (Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue).TcpTestSucceeded
+        $winrmOk = $false
+	try {
+    		$tcp = [System.Net.Sockets.TcpClient]::new()
+    		$winrmOk = $tcp.ConnectAsync($ip, 5985).Wait(1000) -and $tcp.Connected
+    		$tcp.Close()
+	} catch { $winrmOk = $false }
 
+	$rdpOk = $false
+	try {
+   		 $tcp = [System.Net.Sockets.TcpClient]::new()
+    		$rdpOk = $tcp.ConnectAsync($ip, 3389).Wait(1000) -and 		$tcp.Connected
+   	 $tcp.Close()
+	} catch { $rdpOk = $false }
         # 3. Audit système distant si WinRM est ouvert
         $freeGB = 'N/A'
         $diskStatus = 'N/A'
