@@ -263,4 +263,119 @@ function Add-AgenceDnsRecords {
         }
     }
 }
-Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential, New-AgenceUsers, Add-AgenceDnsRecords
+function Invoke-AgenceAudit {
+    <#
+    .SYNOPSIS
+        Effectue un audit réseau et système distant puis exporte un rapport CSV horodaté.
+    .PARAMETER CsvPath
+        Chemin vers serveurs.csv.
+    .PARAMETER DomainControllerIP
+        IP du contrôleur de domaine / serveur DNS.
+    .PARAMETER DomainName
+        Nom DNS du domaine.
+    .PARAMETER ReportDirectory
+        Dossier de sortie du rapport.
+    .PARAMETER DiskWarningThresholdGB
+        Seuil d'alerte pour l'espace disque libre sur C: en Go.
+    .PARAMETER Credential
+        Identifiants administrateur pour les connexions CIM distantes.
+    .EXAMPLE
+        Invoke-AgenceAudit -CsvPath ".\Data\serveurs.csv" -DomainControllerIP "192.168.221.10" -DomainName "lab.local" -ReportDirectory ".\Reports" -DiskWarningThresholdGB 15 -Credential $cred
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainControllerIP,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainName,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ReportDirectory,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateRange(1, 1000)]
+        [int]$DiskWarningThresholdGB,
+
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.PSCredential]$Credential
+    )
+
+    $serveurs = Import-Csv -Path $CsvPath -ErrorAction Stop
+    $results = [System.Collections.Generic.List[PSCustomObject]]::new()
+
+    foreach ($srv in $serveurs) {
+        $name = $srv.Nom.Trim()
+        $ip = $srv.IP.Trim()
+        $fqdn = "$name.$DomainName"
+
+        # 1. Résolution DNS ciblée
+        $dnsOk = $false
+        try {
+            $null = Resolve-DnsName -Name $fqdn -Server $DomainControllerIP -Type A -ErrorAction Stop
+            $dnsOk = $true
+        } catch { $dnsOk = $false }
+
+        # 2. Ping & Ports (WinRM 5985 / RDP 3389)
+        $pingOk = Test-Connection -ComputerName $ip -Count 1 -Quiet
+        $winrmOk = (Test-NetConnection -ComputerName $ip -Port 5985 -WarningAction SilentlyContinue).TcpTestSucceeded
+        $rdpOk = (Test-NetConnection -ComputerName $ip -Port 3389 -WarningAction SilentlyContinue).TcpTestSucceeded
+
+        # 3. Audit système distant si WinRM est ouvert
+        $freeGB = 'N/A'
+        $diskStatus = 'N/A'
+        $svcDns = 'N/A'
+        $svcNtds = 'N/A'
+
+        if ($winrmOk) {
+            $auditSession = $null
+            try {
+                $auditSession = New-CimSession -ComputerName $ip -Credential $Credential -ErrorAction Stop
+                $disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='C:'" -CimSession $auditSession -ErrorAction Stop
+                $freeGB = [math]::Round($disk.FreeSpace / 1GB, 2)
+                $diskStatus = if ($freeGB -lt $DiskWarningThresholdGB) { 'ALERTE' } else { 'OK' }
+
+                $dnsService = Get-CimInstance -ClassName Win32_Service -Filter "Name='DNS'" -CimSession $auditSession -ErrorAction SilentlyContinue
+                $ntdsService = Get-CimInstance -ClassName Win32_Service -Filter "Name='NTDS'" -CimSession $auditSession -ErrorAction SilentlyContinue
+                $svcDns = if ($dnsService) { $dnsService.State } else { 'Absent' }
+                $svcNtds = if ($ntdsService) { $ntdsService.State } else { 'Absent' }
+            }
+            catch {
+                $diskStatus = "ERREUR: $($_.Exception.Message)"
+            }
+            finally {
+                if ($auditSession) {
+                    Remove-CimSession -CimSession $auditSession -ErrorAction SilentlyContinue
+                }
+            }
+        }
+
+        $results.Add([PSCustomObject]@{
+            Serveur        = $name
+            IP             = $ip
+            ResolutionDNS  = if ($dnsOk) { 'OK' } else { 'KO' }
+            Ping           = if ($pingOk) { 'OK' } else { 'KO' }
+            Port_WinRM5985 = if ($winrmOk) { 'OUVERT' } else { 'FERME' }
+            Port_RDP3389   = if ($rdpOk) { 'OUVERT' } else { 'FERME' }
+            DisqueC_Go     = $freeGB
+            StatutDisque   = $diskStatus
+            Service_DNS    = $svcDns
+            Service_NTDS   = $svcNtds
+        })
+    }
+
+    $timestamp = (Get-Date).ToString('yyyyMMdd_HHmm')
+    $reportPath = Join-Path -Path $ReportDirectory -ChildPath "Audit_Agence_${timestamp}.csv"
+    $results | Export-Csv -Path $reportPath -NoTypeInformation -Encoding UTF8 -Delimiter ';' -ErrorAction Stop
+    Write-Host "[AUDIT] Rapport généré : $reportPath" -ForegroundColor Cyan
+
+    return $results
+}
+Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential, New-AgenceUsers, Add-AgenceDnsRecords, Invoke-AgenceAudit
