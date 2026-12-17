@@ -1,0 +1,10 @@
+﻿{
+    "DomainControllerIP":  "192.168.221.10",
+    "DomainName":  "lab.local",
+    "DomainDN":  "DC=lab,DC=local",
+    "CredentialFile":  "C:\\Temp\\AdminCreds.xml",
+    "CsvEmployes":  ".\\Data\\employes.csv",
+    "CsvServeurs":  ".\\Data\\serveurs.csv",
+    "ReportDirectory":  ".\\Reports",
+    "DiskWarningThresholdGB":  15
+}
