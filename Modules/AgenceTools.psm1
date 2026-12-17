@@ -103,4 +103,114 @@ function Get-AgenceCredential {
     }
 }
 
-Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential
+function New-AgenceUsers {
+    <#
+    .SYNOPSIS
+        Provisionne les OU et comptes utilisateurs Active Directory à partir d'un CSV.
+    .PARAMETER CsvPath
+        Chemin vers le fichier employes.csv.
+    .PARAMETER DomainControllerIP
+        Adresse IP ou FQDN du contrôleur de domaine.
+    .PARAMETER DomainName
+        Nom DNS du domaine (ex: lab.local).
+    .PARAMETER DomainDN
+        DistinguishedName de la racine du domaine (ex: DC=lab,DC=local).
+    .PARAMETER Credential
+        Objet PSCredential administrateur du domaine.
+    .EXAMPLE
+        New-AgenceUsers -CsvPath ".\Data\employes.csv" -DomainControllerIP "192.168.221.10" -DomainName "lab.local" -DomainDN "DC=lab,DC=local" -Credential $cred -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainControllerIP,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainName,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainDN,
+
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.PSCredential]$Credential
+    )
+
+    $employes = Import-Csv -Path $CsvPath -ErrorAction Stop
+    $requiredCols = @('Prenom', 'Nom', 'Departement', 'Titre')
+    $actualCols = $employes[0].PSObject.Properties.Name
+
+    foreach ($col in $requiredCols) {
+        if ($actualCols -notcontains $col) {
+            throw "Colonne obligatoire manquante dans '$CsvPath' : '$col'."
+        }
+    }
+
+    $randomBytes = [System.Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $tempPlainPwd = "Ag!${randomBytes}9#"
+    $securePwd = ConvertTo-SecureString -String $tempPlainPwd -AsPlainText -Force
+
+    foreach ($emp in $employes) {
+        $prenom = $emp.Prenom.Trim()
+        $nom = $emp.Nom.Trim()
+        $dept = $emp.Departement.Trim()
+        $titre = $emp.Titre.Trim()
+        $ouPath = "OU=$dept,$DomainDN"
+        $sam = ("$($prenom.Substring(0, 1))$nom").ToLower() -replace '\s', ''
+        $displayName = "$prenom $nom"
+
+        $ouExists = Get-ADOrganizationalUnit -Filter "Name -eq '$dept'" -SearchBase $DomainDN -Server $DomainControllerIP -Credential $Credential -ErrorAction SilentlyContinue
+        if (-not $ouExists) {
+            if ($PSCmdlet.ShouldProcess($ouPath, "Créer l'Unité Organisationnelle")) {
+                try {
+                    New-ADOrganizationalUnit -Name $dept -Path $DomainDN -ProtectedFromAccidentalDeletion $true -Server $DomainControllerIP -Credential $Credential -ErrorAction Stop
+                    Write-Host "[AD] OU créée : $ouPath" -ForegroundColor Green
+                }
+                catch {
+                    Write-Warning "[AD] Échec création OU '$ouPath' : $($_.Exception.Message)"
+                    continue
+                }
+            }
+        }
+        else {
+            Write-Verbose "[AD] L'OU '$ouPath' existe déjà (ignorée)."
+        }
+
+        $userExists = Get-ADUser -Filter "SamAccountName -eq '$sam'" -Server $DomainControllerIP -Credential $Credential -ErrorAction SilentlyContinue
+        if (-not $userExists) {
+            if ($PSCmdlet.ShouldProcess($sam, "Créer l'utilisateur AD dans $ouPath")) {
+                try {
+                    New-ADUser `
+                        -Name $displayName `
+                        -GivenName $prenom `
+                        -Surname $nom `
+                        -SamAccountName $sam `
+                        -UserPrincipalName "$sam@$DomainName" `
+                        -Title $titre `
+                        -Department $dept `
+                        -Path $ouPath `
+                        -AccountPassword $securePwd `
+                        -ChangePasswordAtLogon $true `
+                        -Enabled $true `
+                        -Server $DomainControllerIP `
+                        -Credential $Credential `
+                        -ErrorAction Stop
+                    Write-Host "[AD] Utilisateur créé : $sam ($displayName)" -ForegroundColor Green
+                }
+                catch {
+                    Write-Warning "[AD] Échec création utilisateur '$sam' : $($_.Exception.Message)"
+                }
+            }
+        }
+        else {
+            Write-Host "[AD] L'utilisateur '$sam' existe déjà (ignoré)." -ForegroundColor Yellow
+        }
+    }
+}
+Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential, New-AgenceUsers
