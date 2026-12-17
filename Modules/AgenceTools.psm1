@@ -213,4 +213,54 @@ function New-AgenceUsers {
         }
     }
 }
-Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential, New-AgenceUsers
+
+function Add-AgenceDnsRecords {
+    <#
+    .SYNOPSIS
+        Ajoute de manière idempotente les enregistrements DNS de type A via CimSession.
+    .PARAMETER CsvPath
+        Chemin vers le fichier serveurs.csv.
+    .PARAMETER ZoneName
+        Nom de la zone DNS (ex: lab.local).
+    .PARAMETER CimSession
+        Session CIM ouverte vers le serveur DNS.
+    .EXAMPLE
+        Add-AgenceDnsRecords -CsvPath ".\Data\serveurs.csv" -ZoneName "lab.local" -CimSession $session -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ZoneName,
+
+        [Parameter(Mandatory = $true)]
+        [Microsoft.Management.Infrastructure.CimSession]$CimSession
+    )
+
+    $serveurs = Import-Csv -Path $CsvPath -ErrorAction Stop
+    foreach ($srv in $serveurs) {
+        $hostName = $srv.Nom.Trim()
+        $ip = $srv.IP.Trim()
+
+        $existing = Get-DnsServerResourceRecord -ZoneName $ZoneName -Name $hostName -RRType A -CimSession $CimSession -ErrorAction SilentlyContinue
+        if ($existing) {
+            Write-Host "[DNS] Enregistrement A '$hostName' existe déjà dans '$ZoneName' (ignoré)." -ForegroundColor Yellow
+            continue
+        }
+
+        if ($PSCmdlet.ShouldProcess("$hostName.$ZoneName -> $ip", "Créer l'enregistrement DNS A")) {
+            try {
+                Add-DnsServerResourceRecordA -ZoneName $ZoneName -Name $hostName -IPv4Address $ip -CimSession $CimSession -ErrorAction Stop
+                Write-Host "[DNS] Enregistrement A créé : $hostName.$ZoneName -> $ip" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "[DNS] Échec création '$hostName' : $($_.Exception.Message)"
+            }
+        }
+    }
+}
+Export-ModuleMember -Function Test-AgenceConfig, Get-AgenceCredential, New-AgenceUsers, Add-AgenceDnsRecords
